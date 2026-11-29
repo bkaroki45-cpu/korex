@@ -52,7 +52,9 @@ def create_investment(request, plan):
     if plan not in PLAN_DETAILS:
         messages.error(request, "Invalid investment plan.")
         return redirect("investments:investments")
-    plan_details, wallet = PLAN_DETAILS[plan], request.user.wallet
+    plan_details, wallet = PLAN_DETAILS[plan].copy(), request.user.wallet
+    from referrals.services import referral_lock_days
+    plan_details["duration_days"] = referral_lock_days(user=request.user, base_days=35)
     if request.method == "POST":
         try:
             amount = Decimal(request.POST.get("amount", "")).quantize(Decimal("0.01"))
@@ -71,8 +73,8 @@ def create_investment(request, plan):
             wallet.locked_balance += amount
             wallet.save(update_fields=["available_balance", "locked_balance", "updated_at"])
             Investment.objects.create(user=request.user, principal=amount, current_value=amount,
-                daily_rate=Decimal("0.0100"), duration_days=35,
-                end_date=timezone.now() + timedelta(days=35), status=Investment.Status.ACTIVE)
+                daily_rate=Decimal("0.0100"), duration_days=plan_details["duration_days"],
+                end_date=timezone.now() + timedelta(days=plan_details["duration_days"]), status=Investment.Status.ACTIVE)
             # A new active investment may qualify the referrer for Team Leader.
             try:
                 referral = request.user.received_referral
@@ -81,7 +83,7 @@ def create_investment(request, plan):
             if referral:
                 from referrals.services import refresh_referrer_status
                 refresh_referrer_status(referral.referrer)
-        messages.success(request, f"Your ${amount} trade balance is active and locked for 35 days.")
+        messages.success(request, f"Your ${amount} trade balance is active and locked for {plan_details['duration_days']} days.")
         return redirect("investments:investments")
     return render(request, "investments/create_investment.html", {"plan": plan, "plan_details": plan_details, "wallet": wallet})
 

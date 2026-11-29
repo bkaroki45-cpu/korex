@@ -1,5 +1,6 @@
 from decimal import Decimal
 import secrets
+from datetime import timedelta
 
 from django.db import transaction
 
@@ -8,6 +9,9 @@ from memberships.models import Membership
 from .models import Referral, ReferralProfile
 
 TEAM_LEADER_MIN_ACTIVE_REFERRALS = 5
+REFERRAL_LOCK_START_DAYS = 30
+REFERRAL_LOCK_REDUCTION_DAYS = 2
+MINIMUM_REFERRAL_LOCK_DAYS = 1
 
 
 def new_referral_code():
@@ -16,6 +20,37 @@ def new_referral_code():
         code = secrets.token_urlsafe(6).upper()
         if not ReferralProfile.objects.filter(referral_code=code).exists() and not User.objects.filter(referral_code=code).exists():
             return code
+
+
+def _lock_days_for_referral_count(referral_count, base_days):
+    if referral_count < 1:
+        return base_days
+    discounted_days = REFERRAL_LOCK_START_DAYS - REFERRAL_LOCK_REDUCTION_DAYS * (referral_count - 1)
+    return max(MINIMUM_REFERRAL_LOCK_DAYS, min(base_days, discounted_days))
+
+
+def referral_lock_days(*, user, base_days):
+    """Return the user's lock duration: 30 days for referral one, then -2 days each."""
+    count = Referral.objects.filter(referrer=user, is_active=True).count()
+    return _lock_days_for_referral_count(count, base_days)
+
+
+def _shorten_active_investments_for_referrals(referrer):
+    referral_count = Referral.objects.filter(referrer=referrer, is_active=True).count()
+    if not referral_count:
+        return
+    for investment in Investment.objects.select_for_update().filter(
+        user=referrer, status=Investment.Status.ACTIVE,
+    ):
+        new_duration = _lock_days_for_referral_count(referral_count, investment.duration_days)
+        if new_duration >= investment.duration_days:
+            continue
+        new_end_date = investment.start_date + timedelta(days=new_duration)
+        if investment.end_date:
+            new_end_date = min(investment.end_date, new_end_date)
+        investment.duration_days = new_duration
+        investment.end_date = new_end_date
+        investment.save(update_fields=["duration_days", "end_date", "updated_at"])
 
 
 @transaction.atomic
@@ -46,6 +81,7 @@ def create_referral(*, referred_user, referral_code):
     referral, created = Referral.objects.get_or_create(referrer=profile.user, referred_user=referred_user)
     if not created:
         raise ValueError("This account already has a referral relationship.")
+    _shorten_active_investments_for_referrals(profile.user)
     refresh_referrer_status(profile.user)
     return referral
 
@@ -66,44 +102,72 @@ def _reward_for(amount, recipient):
 
 
 @transaction.atomic
-def grant_deposit_rewards(*, deposit):
-    """Idempotent referral credits, only after a qualifying manual approval."""
+def grant_deposit_rewards(*, deposit, investment):
+    """Give the depositor a locked bonus and the referrer a withdrawable reward."""
     from transactions.models import Transaction
     from wallet.models import Wallet
-    try:
-        referral = Referral.objects.select_related("referrer", "referred_user").get(referred_user=deposit.user, is_active=True)
-    except Referral.DoesNotExist:
+
+    deposit_amount = getattr(deposit, "amount", None)
+    if deposit_amount is None:
+        deposit_amount = getattr(deposit, "amount_usdt", None)
+    if not deposit_amount:
         return
-    for recipient, kind in ((referral.referred_user, "user"), (referral.referrer, "referrer")):
-        reference = f"REFERRAL-DEPOSIT-{deposit.id}-{kind}"
+    referral = Referral.objects.select_related("referrer", "referred_user").filter(
+        referred_user=deposit.user, is_active=True,
+    ).first()
+    recipients = [(deposit.user, "user")]
+    if referral:
+        recipients.append((referral.referrer, "referrer"))
+    for recipient, kind in recipients:
+        provider = "MPESA-" if hasattr(deposit, "checkout_request_id") else ""
+        reference = f"REFERRAL-{provider}DEPOSIT-{deposit.id}-{kind}"
         if Transaction.objects.filter(reference=reference).exists():
             continue
-        reward = _reward_for(deposit.amount, kind)
+        reward = _reward_for(deposit_amount, kind)
+        if not reward:
+            continue
         wallet = Wallet.objects.select_for_update().get(user=recipient)
-        before = wallet.available_balance
-        wallet.available_balance += reward
-        wallet.save(update_fields=["available_balance", "updated_at"])
+        if kind == "user":
+            before = wallet.locked_balance
+            wallet.locked_balance += reward
+            wallet.save(update_fields=["locked_balance", "updated_at"])
+            investment = Investment.objects.select_for_update().get(pk=investment.pk)
+            investment.principal += reward
+            investment.current_value += reward
+            investment.save(update_fields=["principal", "current_value", "updated_at"])
+            transaction_type = Transaction.TransactionType.BONUS
+            balance_after = wallet.locked_balance
+            description = f"${reward:.2f} deposit bonus added to locked trade balance for deposit {deposit.id}"
+        else:
+            before = wallet.available_balance
+            wallet.available_balance += reward
+            wallet.save(update_fields=["available_balance", "updated_at"])
+            transaction_type = Transaction.TransactionType.REFERRAL
+            balance_after = wallet.available_balance
+            description = f"${reward:.2f} referral reward credited to available balance for deposit {deposit.id}"
         if kind == "referrer":
             profile, _ = ReferralProfile.objects.select_for_update().get_or_create(user=recipient, defaults={"referral_code": new_referral_code()})
             profile.referral_earnings += reward
             profile.save(update_fields=["referral_earnings", "updated_at"])
-        Transaction.objects.create(user=recipient, transaction_type=Transaction.TransactionType.REFERRAL, amount=reward,
-            balance_before=before, balance_after=wallet.available_balance, reference=reference,
-            description=f"Referral reward for approved deposit {deposit.id}", status=Transaction.Status.COMPLETED)
+        Transaction.objects.create(user=recipient, transaction_type=transaction_type, amount=reward,
+            balance_before=before, balance_after=balance_after, reference=reference,
+            description=description, status=Transaction.Status.COMPLETED)
 
 
 @transaction.atomic
-def grant_activation_rewards(*, user, amount, reference_prefix, description):
+def grant_activation_rewards(*, user, amount, reference_prefix, description, investment):
     """Credit the CLOUDD 1 referral gifts for any qualifying activated trade balance."""
     from transactions.models import Transaction
     from wallet.models import Wallet
 
-    try:
-        referral = Referral.objects.select_related("referrer", "referred_user").get(referred_user=user, is_active=True)
-    except Referral.DoesNotExist:
-        return
+    referral = Referral.objects.select_related("referrer", "referred_user").filter(
+        referred_user=user, is_active=True,
+    ).first()
+    recipients = [(user, "user")]
+    if referral:
+        recipients.append((referral.referrer, "referrer"))
 
-    for recipient, kind in ((referral.referred_user, "user"), (referral.referrer, "referrer")):
+    for recipient, kind in recipients:
         reference = f"{reference_prefix}-{kind}"
         if Transaction.objects.filter(reference=reference).exists():
             continue
@@ -111,16 +175,32 @@ def grant_activation_rewards(*, user, amount, reference_prefix, description):
         if not reward:
             continue
         wallet = Wallet.objects.select_for_update().get(user=recipient)
-        before = wallet.available_balance
-        wallet.available_balance += reward
-        wallet.save(update_fields=["available_balance", "updated_at"])
+        if kind == "user":
+            before = wallet.locked_balance
+            wallet.locked_balance += reward
+            wallet.save(update_fields=["locked_balance", "updated_at"])
+            investment = Investment.objects.select_for_update().get(pk=investment.pk)
+            investment.principal += reward
+            investment.current_value += reward
+            investment.save(update_fields=["principal", "current_value", "updated_at"])
+            transaction_type = Transaction.TransactionType.BONUS
+            balance_after = wallet.locked_balance
+            reward_description = f"${reward:.2f} deposit bonus added to locked trade balance"
+        else:
+            before = wallet.available_balance
+            wallet.available_balance += reward
+            wallet.save(update_fields=["available_balance", "updated_at"])
+            transaction_type = Transaction.TransactionType.REFERRAL
+            balance_after = wallet.available_balance
+            reward_description = f"${reward:.2f} referral reward credited to available balance"
         if kind == "referrer":
             profile, _ = ReferralProfile.objects.select_for_update().get_or_create(user=recipient, defaults={"referral_code": new_referral_code()})
             profile.referral_earnings += reward
             profile.save(update_fields=["referral_earnings", "updated_at"])
         Transaction.objects.create(
-            user=recipient, transaction_type=Transaction.TransactionType.REFERRAL,
-            amount=reward, balance_before=before, balance_after=wallet.available_balance,
-            reference=reference, description=description, status=Transaction.Status.COMPLETED,
+            user=recipient, transaction_type=transaction_type,
+            amount=reward, balance_before=before, balance_after=balance_after,
+            reference=reference, description=f"{description} {reward_description}", status=Transaction.Status.COMPLETED,
         )
-    refresh_referrer_status(referral.referrer)
+    if referral:
+        refresh_referrer_status(referral.referrer)

@@ -79,7 +79,7 @@ def approve_manual_deposit(*, deposit_id, admin_user):
     if not deposit.amount or deposit.amount < config.minimum_deposit:
         raise ValueError("This deposit does not meet the qualifying minimum.")
     from investments.models import Investment
-    from referrals.services import grant_deposit_rewards, refresh_referrer_status
+    from referrals.services import grant_deposit_rewards, referral_lock_days, refresh_referrer_status
     wallet = Wallet.objects.select_for_update().get(user=deposit.user)
     now = timezone.now()
     deposit.status, deposit.approved_by, deposit.approved_at, deposit.confirmed_at = CryptoDeposit.Status.COMPLETED, admin_user, now, now
@@ -87,12 +87,13 @@ def approve_manual_deposit(*, deposit_id, admin_user):
     wallet.locked_balance += deposit.amount
     wallet.total_deposited += deposit.amount
     wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
+    lock_days = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
     investment = Investment.objects.create(user=deposit.user, deposit=deposit, principal=deposit.amount, current_value=deposit.amount,
-        daily_rate=Decimal("0.0100"), duration_days=config.principal_lock_days, end_date=now + timedelta(days=config.principal_lock_days), status=Investment.Status.ACTIVE)
+        daily_rate=Decimal("0.0100"), duration_days=lock_days, end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE)
     Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=deposit.amount,
         balance_before=wallet.available_balance, balance_after=wallet.available_balance, reference=f"MANUAL-DEPOSIT-{deposit.id}",
         description=f"Approved {deposit.asset} {deposit.network} deposit; principal locked", status=Transaction.Status.COMPLETED, completed_at=now)
-    grant_deposit_rewards(deposit=deposit)
+    grant_deposit_rewards(deposit=deposit, investment=investment)
     try:
         refresh_referrer_status(deposit.user.received_referral.referrer)
     except Exception:
@@ -171,10 +172,13 @@ def credit_confirmed_deposit(deposit):
     wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
     now = timezone.now()
     from investments.models import Investment
-    Investment.objects.create(user=deposit.user, deposit=deposit, principal=amount, current_value=amount,
-        daily_rate=Decimal("0.0100"), duration_days=config.principal_lock_days,
-        end_date=now + timedelta(days=config.principal_lock_days), status=Investment.Status.ACTIVE)
+    from referrals.services import grant_deposit_rewards, referral_lock_days
+    lock_days = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
+    investment = Investment.objects.create(user=deposit.user, deposit=deposit, principal=amount, current_value=amount,
+        daily_rate=Decimal("0.0100"), duration_days=lock_days,
+        end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE)
     Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=amount, balance_before=before, balance_after=wallet.locked_balance, reference=f"CRYPTO-DEPOSIT-{deposit.id}", description=f"Confirmed {deposit.asset} {deposit.network} deposit; principal locked", status=Transaction.Status.COMPLETED, completed_at=now)
+    grant_deposit_rewards(deposit=deposit, investment=investment)
     deposit.credited_at = timezone.now()
     deposit.save(update_fields=["credited_at", "updated_at"])
     transaction.on_commit(lambda: send_deposit_success_email(deposit, reference=f"CRYPTO-DEPOSIT-{deposit.id}"))
@@ -233,9 +237,11 @@ def credit_confirmed_mpesa_deposit(deposit_id):
     from datetime import timedelta
     from investments.models import Investment
     config = PlatformConfiguration.current()
-    Investment.objects.create(user=deposit.user, principal=amount, current_value=amount,
-        daily_rate=Decimal("0.0100"), duration_days=config.principal_lock_days,
-        end_date=now + timedelta(days=config.principal_lock_days), status=Investment.Status.ACTIVE)
+    from referrals.services import grant_deposit_rewards, referral_lock_days
+    lock_days = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
+    investment = Investment.objects.create(user=deposit.user, principal=amount, current_value=amount,
+        daily_rate=Decimal("0.0100"), duration_days=lock_days,
+        end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE)
     Transaction.objects.create(
         user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT,
         amount=amount, balance_before=before, balance_after=wallet.locked_balance,
@@ -243,6 +249,7 @@ def credit_confirmed_mpesa_deposit(deposit_id):
         description=f"M-Pesa payment received at locked rate {deposit.rate_kes_per_usdt} KES/USDT; principal locked",
         status=Transaction.Status.COMPLETED, completed_at=now,
     )
+    grant_deposit_rewards(deposit=deposit, investment=investment)
     deposit.credited_at = now
     deposit.save(update_fields=["credited_at", "updated_at"])
     return True
@@ -272,7 +279,25 @@ def lock_legacy_deposit(*, deposit_kind, deposit_id):
 
     if not deposit or not amount_value:
         return "not_eligible"
-    if Transaction.objects.filter(reference=marker).exists():
+    from investments.models import Investment
+    already_moved = Transaction.objects.filter(reference=marker).exists()
+    if already_moved:
+        # A previous correction may have moved the principal before the bonus
+        # policy was added. Backfill any missing depositor/referrer reward safely.
+        if deposit_kind == "crypto":
+            investment = Investment.objects.filter(deposit=deposit).first()
+        else:
+            correction = Transaction.objects.filter(reference=marker).first()
+            if correction and correction.completed_at:
+                investment = Investment.objects.filter(
+                    user=deposit.user, principal=amount_value,
+                    start_date__range=(correction.completed_at - timedelta(minutes=1), correction.completed_at + timedelta(minutes=1)),
+                ).order_by("start_date").first()
+            else:
+                investment = None
+        if investment:
+            from referrals.services import grant_deposit_rewards
+            grant_deposit_rewards(deposit=deposit, investment=investment)
         return "already_moved"
     source = Transaction.objects.filter(
         user=deposit.user,
@@ -291,7 +316,6 @@ def lock_legacy_deposit(*, deposit_kind, deposit_id):
     wallet = Wallet.objects.select_for_update().get(user=deposit.user)
     if wallet.available_balance < amount:
         return "insufficient_available"
-    from investments.models import Investment
     if deposit_kind == "crypto" and Investment.objects.filter(deposit=deposit).exists():
         return "already_invested"
 
@@ -310,9 +334,12 @@ def lock_legacy_deposit(*, deposit_kind, deposit_id):
         "end_date": now + timedelta(days=config.principal_lock_days),
         "status": Investment.Status.ACTIVE,
     }
+    from referrals.services import referral_lock_days
+    investment_fields["duration_days"] = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
+    investment_fields["end_date"] = now + timedelta(days=investment_fields["duration_days"])
     if deposit_kind == "crypto":
         investment_fields["deposit"] = deposit
-    Investment.objects.create(**investment_fields)
+    investment = Investment.objects.create(**investment_fields)
     Transaction.objects.create(
         user=deposit.user,
         transaction_type=Transaction.TransactionType.INVESTMENT,
@@ -324,4 +351,6 @@ def lock_legacy_deposit(*, deposit_kind, deposit_id):
         status=Transaction.Status.COMPLETED,
         completed_at=now,
     )
+    from referrals.services import grant_deposit_rewards
+    grant_deposit_rewards(deposit=deposit, investment=investment)
     return "moved"

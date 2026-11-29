@@ -26,13 +26,15 @@ def create_manual_locked_deposit(*, user, amount, admin_user, description=""):
     wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
 
     now = timezone.now()
-    Investment.objects.create(
+    from referrals.services import referral_lock_days
+    lock_days = referral_lock_days(user=user, base_days=config.principal_lock_days)
+    investment = Investment.objects.create(
         user=user,
         principal=amount,
         current_value=amount,
         daily_rate=Decimal("0.0100"),
-        duration_days=config.principal_lock_days,
-        end_date=now + timedelta(days=config.principal_lock_days),
+        duration_days=lock_days,
+        end_date=now + timedelta(days=lock_days),
         status=Investment.Status.ACTIVE,
     )
     reference = f"ADMIN-DEPOSIT-{secrets.token_urlsafe(10).upper()}"
@@ -53,6 +55,7 @@ def create_manual_locked_deposit(*, user, amount, admin_user, description=""):
         amount=amount,
         reference_prefix=reference,
         description=f"Referral gift for activated ${amount:.2f} trade balance.",
+        investment=investment,
     )
     from accounts.notifications import send_deposit_success_email
     # Admin deposits do not create CryptoDeposit records; use a small compatible payload.
@@ -99,10 +102,12 @@ def create_admin_transaction(*, user, amount, transaction_type, admin_user, desc
     if transaction_type == Transaction.TransactionType.INVESTMENT:
         wallet.locked_balance += amount
         update_fields.append("locked_balance")
+        from referrals.services import referral_lock_days
+        lock_days = referral_lock_days(user=user, base_days=35)
         Investment.objects.create(
             user=user, principal=amount, current_value=amount,
-            daily_rate=Decimal("0.0100"), duration_days=35,
-            end_date=now + timedelta(days=35), status=Investment.Status.ACTIVE,
+            daily_rate=Decimal("0.0100"), duration_days=lock_days,
+            end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE,
         )
     elif transaction_type == Transaction.TransactionType.WITHDRAWAL:
         wallet.total_withdrawn += amount

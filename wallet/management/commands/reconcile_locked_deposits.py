@@ -9,7 +9,7 @@ from wallet.services import lock_legacy_deposit
 
 
 class Command(BaseCommand):
-    help = "Move previously miscredited crypto and M-Pesa deposits from available to locked balance."
+    help = "Correct previously miscredited deposits and backfill any missing deposit bonuses."
 
     def add_arguments(self, parser):
         parser.add_argument(

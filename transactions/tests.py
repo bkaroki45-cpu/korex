@@ -64,11 +64,11 @@ class ManualDepositTests(TestCase):
         )
 
         member.wallet.refresh_from_db()
-        self.assertEqual(member.wallet.locked_balance, Decimal("500.00"))
+        self.assertEqual(member.wallet.locked_balance, Decimal("520.00"))
         self.assertEqual(member.wallet.total_deposited, Decimal("500.00"))
         self.assertEqual(transaction.transaction_type, Transaction.TransactionType.DEPOSIT)
         self.assertEqual(transaction.status, Transaction.Status.COMPLETED)
-        self.assertTrue(member.investments.filter(principal=Decimal("500.00"), status="ACTIVE").exists())
+        self.assertTrue(member.investments.filter(principal=Decimal("520.00"), status="ACTIVE").exists())
 
     def test_manual_activation_credits_referrer_withdrawable_reward(self):
         admin = User.objects.create_superuser(username="admin", email="admin@example.com", password="StrongPassword123!")
@@ -78,9 +78,15 @@ class ManualDepositTests(TestCase):
 
         create_manual_locked_deposit(user=member, amount="500.00", admin_user=admin)
 
+        member.wallet.refresh_from_db()
         referrer.wallet.refresh_from_db()
         referrer.referral_profile.refresh_from_db()
+        self.assertEqual(member.wallet.locked_balance, Decimal("520.00"))
+        self.assertEqual(member.wallet.available_balance, Decimal("0.00"))
+        self.assertTrue(member.investments.filter(principal=Decimal("520.00"), status="ACTIVE").exists())
+        self.assertTrue(Transaction.objects.filter(user=member, transaction_type=Transaction.TransactionType.BONUS, amount=Decimal("20.00"), balance_after=Decimal("520.00")).exists())
         self.assertEqual(referrer.wallet.available_balance, Decimal("40.00"))
+        self.assertEqual(referrer.wallet.locked_balance, Decimal("0.00"))
         self.assertEqual(referrer.referral_profile.referral_earnings, Decimal("40.00"))
         self.assertTrue(Transaction.objects.filter(user=referrer, transaction_type=Transaction.TransactionType.REFERRAL).exists())
 
