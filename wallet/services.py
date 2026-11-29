@@ -165,11 +165,16 @@ def credit_confirmed_deposit(deposit):
         return False
     wallet = Wallet.objects.select_for_update().get(user=deposit.user)
     amount = deposit.amount.quantize(Decimal("0.01"))
-    before = wallet.available_balance
-    wallet.available_balance += amount
+    before = wallet.locked_balance
+    wallet.locked_balance += amount
     wallet.total_deposited += amount
-    wallet.save(update_fields=["available_balance", "total_deposited", "updated_at"])
-    Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=amount, balance_before=before, balance_after=wallet.available_balance, reference=f"CRYPTO-DEPOSIT-{deposit.id}", description=f"Confirmed {deposit.asset} {deposit.network} deposit", status=Transaction.Status.COMPLETED, completed_at=timezone.now())
+    wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
+    now = timezone.now()
+    from investments.models import Investment
+    Investment.objects.create(user=deposit.user, deposit=deposit, principal=amount, current_value=amount,
+        daily_rate=Decimal("0.0100"), duration_days=config.principal_lock_days,
+        end_date=now + timedelta(days=config.principal_lock_days), status=Investment.Status.ACTIVE)
+    Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=amount, balance_before=before, balance_after=wallet.locked_balance, reference=f"CRYPTO-DEPOSIT-{deposit.id}", description=f"Confirmed {deposit.asset} {deposit.network} deposit; principal locked", status=Transaction.Status.COMPLETED, completed_at=now)
     deposit.credited_at = timezone.now()
     deposit.save(update_fields=["credited_at", "updated_at"])
     transaction.on_commit(lambda: send_deposit_success_email(deposit, reference=f"CRYPTO-DEPOSIT-{deposit.id}"))
@@ -220,18 +225,103 @@ def credit_confirmed_mpesa_deposit(deposit_id):
         return False
     wallet = Wallet.objects.select_for_update().get(user=deposit.user)
     amount = deposit.amount_usdt.quantize(Decimal("0.01"))
-    before = wallet.available_balance
-    wallet.available_balance += amount
+    before = wallet.locked_balance
+    wallet.locked_balance += amount
     wallet.total_deposited += amount
-    wallet.save(update_fields=["available_balance", "total_deposited", "updated_at"])
+    wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
     now = timezone.now()
+    from datetime import timedelta
+    from investments.models import Investment
+    config = PlatformConfiguration.current()
+    Investment.objects.create(user=deposit.user, principal=amount, current_value=amount,
+        daily_rate=Decimal("0.0100"), duration_days=config.principal_lock_days,
+        end_date=now + timedelta(days=config.principal_lock_days), status=Investment.Status.ACTIVE)
     Transaction.objects.create(
         user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT,
-        amount=amount, balance_before=before, balance_after=wallet.available_balance,
+        amount=amount, balance_before=before, balance_after=wallet.locked_balance,
         reference=f"MPESA-DEPOSIT-{deposit.id}",
-        description=f"M-Pesa payment received at locked rate {deposit.rate_kes_per_usdt} KES/USDT",
+        description=f"M-Pesa payment received at locked rate {deposit.rate_kes_per_usdt} KES/USDT; principal locked",
         status=Transaction.Status.COMPLETED, completed_at=now,
     )
     deposit.credited_at = now
     deposit.save(update_fields=["credited_at", "updated_at"])
     return True
+
+
+@transaction.atomic
+def lock_legacy_deposit(*, deposit_kind, deposit_id):
+    """Move an older credited crypto/M-Pesa deposit from available to locked once."""
+    if deposit_kind == "crypto":
+        deposit = CryptoDeposit.objects.select_for_update().select_related("user").filter(
+            pk=deposit_id,
+            status__in=[CryptoDeposit.Status.COMPLETED, CryptoDeposit.Status.CONFIRMED],
+            credited_at__isnull=False,
+        ).first()
+        prefix = "CRYPTO-DEPOSIT-"
+        marker = f"LEGACY-LOCK-CRYPTO-{deposit_id}"
+        amount_value = deposit.amount if deposit else None
+    elif deposit_kind == "mpesa":
+        deposit = MpesaDeposit.objects.select_for_update().select_related("user").filter(
+            pk=deposit_id, status=MpesaDeposit.Status.PAID, credited_at__isnull=False,
+        ).first()
+        prefix = "MPESA-DEPOSIT-"
+        marker = f"LEGACY-LOCK-MPESA-{deposit_id}"
+        amount_value = deposit.amount_usdt if deposit else None
+    else:
+        return "not_eligible"
+
+    if not deposit or not amount_value:
+        return "not_eligible"
+    if Transaction.objects.filter(reference=marker).exists():
+        return "already_moved"
+    source = Transaction.objects.filter(
+        user=deposit.user,
+        transaction_type=Transaction.TransactionType.DEPOSIT,
+        reference=f"{prefix}{deposit_id}",
+        status=Transaction.Status.COMPLETED,
+    ).first()
+    if not source:
+        return "missing_ledger"
+    if "principal locked" in source.description.lower():
+        return "already_locked"
+
+    amount = amount_value.quantize(Decimal("0.01"))
+    if amount <= 0:
+        return "not_eligible"
+    wallet = Wallet.objects.select_for_update().get(user=deposit.user)
+    if wallet.available_balance < amount:
+        return "insufficient_available"
+    from investments.models import Investment
+    if deposit_kind == "crypto" and Investment.objects.filter(deposit=deposit).exists():
+        return "already_invested"
+
+    before = wallet.available_balance
+    wallet.available_balance -= amount
+    wallet.locked_balance += amount
+    wallet.save(update_fields=["available_balance", "locked_balance", "updated_at"])
+    now = timezone.now()
+    config = PlatformConfiguration.current()
+    investment_fields = {
+        "user": deposit.user,
+        "principal": amount,
+        "current_value": amount,
+        "daily_rate": Decimal("0.0100"),
+        "duration_days": config.principal_lock_days,
+        "end_date": now + timedelta(days=config.principal_lock_days),
+        "status": Investment.Status.ACTIVE,
+    }
+    if deposit_kind == "crypto":
+        investment_fields["deposit"] = deposit
+    Investment.objects.create(**investment_fields)
+    Transaction.objects.create(
+        user=deposit.user,
+        transaction_type=Transaction.TransactionType.INVESTMENT,
+        amount=amount,
+        balance_before=before,
+        balance_after=wallet.available_balance,
+        reference=marker,
+        description=f"Correction: previously credited {deposit_kind.upper()} deposit moved from available to locked balance.",
+        status=Transaction.Status.COMPLETED,
+        completed_at=now,
+    )
+    return "moved"

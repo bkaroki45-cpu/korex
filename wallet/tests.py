@@ -7,7 +7,7 @@ from django.urls import reverse
 
 from accounts.models import User
 from wallet.models import CryptoDeposit, MpesaDeposit, PlatformConfiguration, WithdrawalNetwork, WithdrawalRequest
-from wallet.services import complete_withdrawal, credit_confirmed_deposit, get_deposit_address, record_provider_deposit, reject_withdrawal
+from wallet.services import complete_withdrawal, credit_confirmed_deposit, get_deposit_address, lock_legacy_deposit, record_provider_deposit, reject_withdrawal
 from wallet.views import _alert_mpesa_confirmed, _alert_mpesa_prompt
 from wallet.mpesa import MpesaError, current_usdt_kes_rate, quote_usdt_purchase
 from transactions.models import Transaction
@@ -30,13 +30,63 @@ class CryptoDepositTests(TestCase):
         self.assertTrue(created)
         self.alice.wallet.refresh_from_db()
         self.bob.wallet.refresh_from_db()
-        self.assertEqual(self.alice.wallet.available_balance, Decimal("500.00"))
+        self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
+        self.assertEqual(self.alice.wallet.locked_balance, Decimal("500.00"))
+        self.assertTrue(self.alice.investments.filter(deposit=deposit, status="ACTIVE").exists())
         self.assertEqual(self.bob.wallet.available_balance, Decimal("0.00"))
         duplicate, created = record_provider_deposit(recipient_address=address.address, transaction_hash="a" * 64, amount=Decimal("500"), asset="USDT", network="TRC20", status=CryptoDeposit.Status.CONFIRMED)
         self.assertFalse(created)
         self.assertEqual(duplicate.pk, deposit.pk)
         self.alice.wallet.refresh_from_db()
-        self.assertEqual(self.alice.wallet.available_balance, Decimal("500.00"))
+        self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
+        self.assertEqual(self.alice.wallet.locked_balance, Decimal("500.00"))
+
+    def test_legacy_confirmed_deposit_moves_available_balance_to_locked_once(self):
+        from django.utils import timezone
+
+        address = get_deposit_address(self.alice)
+        deposit = CryptoDeposit.objects.create(
+            user=self.alice, deposit_address=address, amount=Decimal("500.00"),
+            transaction_hash="legacy-" + "d" * 58, status=CryptoDeposit.Status.CONFIRMED,
+            credited_at=timezone.now(), confirmed_at=timezone.now(),
+        )
+        self.alice.wallet.available_balance = Decimal("500.00")
+        self.alice.wallet.save(update_fields=["available_balance"])
+        Transaction.objects.create(
+            user=self.alice, transaction_type=Transaction.TransactionType.DEPOSIT,
+            amount=Decimal("500.00"), balance_before=Decimal("0.00"),
+            balance_after=Decimal("500.00"), reference=f"CRYPTO-DEPOSIT-{deposit.id}",
+            description="Confirmed USDT TRC20 deposit", status=Transaction.Status.COMPLETED,
+        )
+
+        self.assertEqual(lock_legacy_deposit(deposit_kind="crypto", deposit_id=deposit.id), "moved")
+        self.assertEqual(lock_legacy_deposit(deposit_kind="crypto", deposit_id=deposit.id), "already_moved")
+        self.alice.wallet.refresh_from_db()
+        self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
+        self.assertEqual(self.alice.wallet.locked_balance, Decimal("500.00"))
+
+    def test_legacy_paid_mpesa_deposit_moves_available_balance_to_locked(self):
+        from django.utils import timezone
+
+        deposit = MpesaDeposit.objects.create(
+            user=self.alice, amount_kes=Decimal("76500.00"), amount_usdt=Decimal("500.00"),
+            rate_kes_per_usdt=Decimal("153.00"), paid_amount_kes=Decimal("76500.00"),
+            phone_number="254708374149", checkout_request_id="legacy-checkout-1",
+            status=MpesaDeposit.Status.PAID, credited_at=timezone.now(),
+        )
+        self.alice.wallet.available_balance = Decimal("500.00")
+        self.alice.wallet.save(update_fields=["available_balance"])
+        Transaction.objects.create(
+            user=self.alice, transaction_type=Transaction.TransactionType.DEPOSIT,
+            amount=Decimal("500.00"), balance_before=Decimal("0.00"),
+            balance_after=Decimal("500.00"), reference=f"MPESA-DEPOSIT-{deposit.id}",
+            description="M-Pesa payment received at locked rate", status=Transaction.Status.COMPLETED,
+        )
+
+        self.assertEqual(lock_legacy_deposit(deposit_kind="mpesa", deposit_id=deposit.id), "moved")
+        self.alice.wallet.refresh_from_db()
+        self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
+        self.assertEqual(self.alice.wallet.locked_balance, Decimal("500.00"))
 
     def test_wrong_network_and_below_minimum_are_not_credited(self):
         address = get_deposit_address(self.alice)

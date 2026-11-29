@@ -4,16 +4,43 @@ from django.shortcuts import get_object_or_404, redirect
 from django.urls import path
 
 from .models import Transaction
-from .services import create_manual_locked_deposit
+from .services import create_admin_transaction
 from wallet.models import WithdrawalRequest
 from wallet.services import complete_withdrawal
 
 
 class ManualDepositForm(forms.ModelForm):
+    transaction_type = forms.ChoiceField(
+        choices=tuple(choice for choice in Transaction.TransactionType.choices
+                      if choice[0] != Transaction.TransactionType.TRANSFER),
+        help_text="Deposits are locked and activate a trade balance. Investment, withdrawal, loss, and credit types update the wallet when saved.",
+    )
+
     class Meta:
         model = Transaction
-        fields = ("user", "amount", "description")
-        help_texts = {"amount": "The amount is locked immediately and opens an active copy-trading balance."}
+        fields = ("user", "transaction_type", "amount", "description")
+
+    def clean(self):
+        cleaned = super().clean()
+        user, amount, transaction_type = (cleaned.get("user"), cleaned.get("amount"), cleaned.get("transaction_type"))
+        if not user or amount is None or not transaction_type:
+            return cleaned
+        if amount <= 0:
+            self.add_error("amount", "Enter an amount greater than zero.")
+            return cleaned
+        if transaction_type == Transaction.TransactionType.DEPOSIT:
+            from wallet.models import PlatformConfiguration
+            if amount < PlatformConfiguration.current().minimum_deposit:
+                self.add_error("amount", "The amount is below the minimum deposit.")
+        elif transaction_type == Transaction.TransactionType.INVESTMENT and amount < 500:
+            self.add_error("amount", "Investments must be at least $500.00.")
+        elif transaction_type in (Transaction.TransactionType.WITHDRAWAL, Transaction.TransactionType.LOSS):
+            if amount > user.wallet.available_balance:
+                self.add_error("amount", "The user's withdrawable balance is too low for this transaction.")
+        elif transaction_type == Transaction.TransactionType.INVESTMENT:
+            if amount > user.wallet.available_balance:
+                self.add_error("amount", "The user's withdrawable balance is too low for this investment.")
+        return cleaned
 
 
 @admin.register(Transaction)
@@ -91,7 +118,7 @@ class TransactionAdmin(admin.ModelAdmin):
     def get_fields(self, request, obj=None):
         if obj:
             return ("user", "transaction_type", "amount", "balance_before", "balance_after", "reference", "description", "status", "created_at", "completed_at")
-        return ("user", "amount", "description")
+        return ("user", "transaction_type", "amount", "description")
 
     def get_readonly_fields(self, request, obj=None):
         if obj:
@@ -101,9 +128,10 @@ class TransactionAdmin(admin.ModelAdmin):
     def save_model(self, request, obj, form, change):
         if change:
             return
-        transaction = create_manual_locked_deposit(
+        transaction = create_admin_transaction(
             user=obj.user,
             amount=obj.amount,
+            transaction_type=form.cleaned_data["transaction_type"],
             admin_user=request.user,
             description=obj.description,
         )

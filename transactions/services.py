@@ -63,3 +63,63 @@ def create_manual_locked_deposit(*, user, amount, admin_user, description=""):
     deposit.transaction_hash, deposit.approved_at, deposit.credited_at, deposit.confirmed_at = None, now, None, None
     transaction.on_commit(lambda: send_deposit_success_email(deposit, reference=reference))
     return ledger_entry
+
+
+@transaction.atomic
+def create_admin_transaction(*, user, amount, transaction_type, admin_user, description=""):
+    """Create an admin-posted transaction and apply its wallet effect atomically."""
+    try:
+        amount = Decimal(str(amount)).quantize(Decimal("0.01"))
+    except Exception as error:
+        raise ValueError("Enter a valid transaction amount.") from error
+    if amount <= 0:
+        raise ValueError("Transaction amount must be greater than zero.")
+    if transaction_type not in Transaction.TransactionType.values:
+        raise ValueError("Choose a valid transaction type.")
+    if transaction_type == Transaction.TransactionType.DEPOSIT:
+        return create_manual_locked_deposit(user=user, amount=amount, admin_user=admin_user, description=description)
+    if transaction_type == Transaction.TransactionType.TRANSFER:
+        raise ValueError("Transfers require a recipient and cannot be created from this form.")
+
+    if transaction_type == Transaction.TransactionType.INVESTMENT and amount < Decimal("500.00"):
+        raise ValueError("Investments must be at least $500.00.")
+
+    wallet = Wallet.objects.select_for_update().get(user=user)
+    before = wallet.available_balance
+    debit_types = {Transaction.TransactionType.WITHDRAWAL, Transaction.TransactionType.LOSS, Transaction.TransactionType.INVESTMENT}
+    if transaction_type in debit_types and amount > wallet.available_balance:
+        raise ValueError("The user's withdrawable balance is too low for this transaction.")
+
+    now = timezone.now()
+    if transaction_type in debit_types:
+        wallet.available_balance -= amount
+    else:
+        wallet.available_balance += amount
+    update_fields = ["available_balance", "updated_at"]
+    if transaction_type == Transaction.TransactionType.INVESTMENT:
+        wallet.locked_balance += amount
+        update_fields.append("locked_balance")
+        Investment.objects.create(
+            user=user, principal=amount, current_value=amount,
+            daily_rate=Decimal("0.0100"), duration_days=35,
+            end_date=now + timedelta(days=35), status=Investment.Status.ACTIVE,
+        )
+    elif transaction_type == Transaction.TransactionType.WITHDRAWAL:
+        wallet.total_withdrawn += amount
+        update_fields.append("total_withdrawn")
+    elif transaction_type == Transaction.TransactionType.PROFIT:
+        wallet.total_profit += amount
+        update_fields.append("total_profit")
+    wallet.save(update_fields=update_fields)
+
+    return Transaction.objects.create(
+        user=user,
+        transaction_type=transaction_type,
+        amount=amount,
+        balance_before=before,
+        balance_after=wallet.available_balance,
+        reference=f"ADMIN-{transaction_type}-{secrets.token_urlsafe(10).upper()}",
+        description=description or f"{Transaction.TransactionType(transaction_type).label} recorded by {admin_user.get_username()}.",
+        status=Transaction.Status.COMPLETED,
+        completed_at=now,
+    )
