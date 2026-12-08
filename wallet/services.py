@@ -74,8 +74,8 @@ def approve_manual_deposit(*, deposit_id, admin_user):
     """The sole credit/activation path for a manually verified deposit."""
     deposit = CryptoDeposit.objects.select_for_update().select_related("user").get(pk=deposit_id)
     config = PlatformConfiguration.current()
-    if deposit.status != CryptoDeposit.Status.PENDING:
-        raise ValueError("This deposit was already processed.")
+    if deposit.status not in (CryptoDeposit.Status.PENDING, CryptoDeposit.Status.CONFIRMED):
+        raise ValueError("Only a pending or provider-confirmed deposit can be approved.")
     if not deposit.amount or deposit.amount < config.minimum_deposit:
         raise ValueError("This deposit does not meet the qualifying minimum.")
     from investments.models import Investment
@@ -84,13 +84,14 @@ def approve_manual_deposit(*, deposit_id, admin_user):
     now = timezone.now()
     deposit.status, deposit.approved_by, deposit.approved_at, deposit.confirmed_at = CryptoDeposit.Status.COMPLETED, admin_user, now, now
     deposit.save(update_fields=["status", "approved_by", "approved_at", "confirmed_at", "updated_at"])
-    wallet.locked_balance += deposit.amount
-    wallet.total_deposited += deposit.amount
+    amount = deposit.amount.quantize(Decimal("0.01"))
+    wallet.locked_balance += amount
+    wallet.total_deposited += amount
     wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
     lock_days = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
-    investment = Investment.objects.create(user=deposit.user, deposit=deposit, principal=deposit.amount, current_value=deposit.amount,
+    investment = Investment.objects.create(user=deposit.user, deposit=deposit, principal=amount, current_value=amount,
         daily_rate=Decimal("0.0100"), duration_days=lock_days, end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE)
-    Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=deposit.amount,
+    Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=amount,
         balance_before=wallet.available_balance, balance_after=wallet.available_balance, reference=f"MANUAL-DEPOSIT-{deposit.id}",
         description=f"Approved {deposit.asset} {deposit.network} deposit; principal locked", status=Transaction.Status.COMPLETED, completed_at=now)
     grant_deposit_rewards(deposit=deposit, investment=investment)
@@ -157,34 +158,6 @@ def reject_withdrawal(*, withdrawal_id):
     return withdrawal
 
 
-@transaction.atomic
-def credit_confirmed_deposit(deposit):
-    """Provider webhook adapters call this only after network/token/address confirmation."""
-    deposit = CryptoDeposit.objects.select_for_update().select_related("user").get(pk=deposit.pk)
-    config = PlatformConfiguration.current()
-    if deposit.status != CryptoDeposit.Status.CONFIRMED or deposit.credited_at or not deposit.amount or deposit.amount < config.minimum_deposit:
-        return False
-    wallet = Wallet.objects.select_for_update().get(user=deposit.user)
-    amount = deposit.amount.quantize(Decimal("0.01"))
-    before = wallet.locked_balance
-    wallet.locked_balance += amount
-    wallet.total_deposited += amount
-    wallet.save(update_fields=["locked_balance", "total_deposited", "updated_at"])
-    now = timezone.now()
-    from investments.models import Investment
-    from referrals.services import grant_deposit_rewards, referral_lock_days
-    lock_days = referral_lock_days(user=deposit.user, base_days=config.principal_lock_days)
-    investment = Investment.objects.create(user=deposit.user, deposit=deposit, principal=amount, current_value=amount,
-        daily_rate=Decimal("0.0100"), duration_days=lock_days,
-        end_date=now + timedelta(days=lock_days), status=Investment.Status.ACTIVE)
-    Transaction.objects.create(user=deposit.user, transaction_type=Transaction.TransactionType.DEPOSIT, amount=amount, balance_before=before, balance_after=wallet.locked_balance, reference=f"CRYPTO-DEPOSIT-{deposit.id}", description=f"Confirmed {deposit.asset} {deposit.network} deposit; principal locked", status=Transaction.Status.COMPLETED, completed_at=now)
-    grant_deposit_rewards(deposit=deposit, investment=investment)
-    deposit.credited_at = timezone.now()
-    deposit.save(update_fields=["credited_at", "updated_at"])
-    transaction.on_commit(lambda: send_deposit_success_email(deposit, reference=f"CRYPTO-DEPOSIT-{deposit.id}"))
-    return True
-
-
 def create_onramp_order(user, amount_kes):
     return OnRampOrder.objects.create(user=user, provider=CRYPTO_PROVIDER_NAME if CRYPTO_PROVIDER_MODE != "mock" else "mock", amount_kes=amount_kes, provider_reference=f"ONRAMP-{secrets.token_urlsafe(12)}", status=OnRampOrder.Status.INITIATED)
 
@@ -202,6 +175,10 @@ def record_provider_deposit(*, recipient_address, transaction_hash, amount, asse
         raise ValueError("Provider amount is invalid.") from error
     if status not in CryptoDeposit.Status.values:
         raise ValueError("Provider status is invalid.")
+    # Provider confirmation records the chain payment, but wallet credit is
+    # deliberately reserved for the administrator's completion action.
+    if status == CryptoDeposit.Status.COMPLETED:
+        status = CryptoDeposit.Status.CONFIRMED
     address = DepositAddress.objects.select_for_update().select_related("user").filter(address=recipient_address, asset=asset, network=network, is_active=True).first()
     if not address:
         raise ValueError("Recipient address is not an active CLOUDD 1 deposit address.")
@@ -210,16 +187,21 @@ def record_provider_deposit(*, recipient_address, transaction_hash, amount, asse
         defaults={"user": address.user, "deposit_address": address, "asset": asset, "network": network,
                   "amount": amount, "provider_reference": provider_reference, "status": status},
     )
-    if not created:
-        return deposit, False
+    if deposit.credited_at or deposit.status == CryptoDeposit.Status.COMPLETED:
+        return deposit, created
     if amount < PlatformConfiguration.current().minimum_deposit:
         deposit.status, deposit.verification_note = CryptoDeposit.Status.REJECTED, "Deposit is below the minimum amount."
     elif status == CryptoDeposit.Status.CONFIRMED:
-        deposit.confirmed_at = timezone.now()
-    deposit.save()
-    if deposit.status == CryptoDeposit.Status.CONFIRMED:
-        credit_confirmed_deposit(deposit)
-    return deposit, True
+        deposit.amount = amount
+        deposit.status = CryptoDeposit.Status.CONFIRMED
+        deposit.confirmed_at = deposit.confirmed_at or timezone.now()
+    elif status in (CryptoDeposit.Status.FAILED, CryptoDeposit.Status.REJECTED):
+        deposit.status = status
+    elif created or deposit.status in (CryptoDeposit.Status.PENDING, CryptoDeposit.Status.CONFIRMING):
+        deposit.status = status
+    deposit.provider_reference = provider_reference or deposit.provider_reference
+    deposit.save(update_fields=["amount", "status", "verification_note", "confirmed_at", "provider_reference", "updated_at"])
+    return deposit, created
 
 @transaction.atomic
 def credit_confirmed_mpesa_deposit(deposit_id):

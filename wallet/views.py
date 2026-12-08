@@ -93,6 +93,7 @@ def request_withdrawal(request):
         return render(request, "wallet/withdraw.html", {
             "wallet": request.user.wallet, "requests": request.user.withdrawal_requests.order_by("-created_at")[:10],
             "config": config, "networks": networks,
+            "manual_payout_channels": (("MPESA", "M-Pesa mobile money"), ("EAST_AFRICA", "East African mobile money")),
         })
     try:
         amount = Decimal(request.POST.get("amount", "")).quantize(Decimal("0.01"))

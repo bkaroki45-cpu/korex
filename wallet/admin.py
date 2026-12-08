@@ -22,19 +22,20 @@ class CryptoDepositAdmin(admin.ModelAdmin):
     list_display = ("user", "account_id", "asset", "network", "amount", "transaction_hash", "status", "created_at", "approved_at")
     list_filter = ("asset", "network", "status")
     search_fields = ("user__email", "transaction_hash", "provider_reference", "deposit_address__address")
-    readonly_fields = ("user", "deposit_address", "asset", "network", "amount", "transaction_hash", "provider_reference", "receiving_address", "proof", "credited_at", "confirmed_at", "approved_by", "approved_at", "created_at", "updated_at")
+    readonly_fields = ("user", "deposit_address", "asset", "network", "amount", "transaction_hash", "provider_reference", "receiving_address", "proof", "credited_at", "confirmed_at", "approved_by", "approved_at", "created_at", "updated_at", "status")
     actions = ("mark_completed", "reject_deposits")
     list_select_related = ("user", "approved_by")
     date_hierarchy = "created_at"
     @admin.display(description="CloudD 1 Account ID")
     def account_id(self, obj): return obj.user.account_id
-    @admin.action(description="Mark selected pending deposits as completed")
+    @admin.action(description="Verify and complete selected deposits (credit wallet)")
     def mark_completed(self, request, queryset):
         for deposit in queryset:
             try: approve_manual_deposit(deposit_id=deposit.id, admin_user=request.user)
             except ValueError: pass
     @admin.action(description="Reject selected pending deposits")
-    def reject_deposits(self, request, queryset): queryset.filter(status=CryptoDeposit.Status.PENDING).update(status=CryptoDeposit.Status.REJECTED)
+    def reject_deposits(self, request, queryset):
+        queryset.filter(status__in=[CryptoDeposit.Status.PENDING, CryptoDeposit.Status.CONFIRMING, CryptoDeposit.Status.CONFIRMED]).update(status=CryptoDeposit.Status.REJECTED)
 
 
 @admin.register(OnRampOrder)

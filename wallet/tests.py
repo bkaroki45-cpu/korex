@@ -8,7 +8,7 @@ from django.urls import reverse
 
 from accounts.models import User
 from wallet.models import CryptoDeposit, MpesaDeposit, PlatformConfiguration, WithdrawalNetwork, WithdrawalRequest
-from wallet.services import complete_withdrawal, credit_confirmed_deposit, get_deposit_address, lock_legacy_deposit, record_provider_deposit, reject_withdrawal
+from wallet.services import approve_manual_deposit, complete_withdrawal, get_deposit_address, lock_legacy_deposit, record_provider_deposit, reject_withdrawal
 from wallet.views import _alert_mpesa_confirmed, _alert_mpesa_prompt
 from wallet.mpesa import MpesaError, current_usdt_kes_rate, quote_usdt_purchase
 from transactions.models import Transaction
@@ -31,24 +31,28 @@ class CryptoDepositTests(TestCase):
         address = get_deposit_address(self.alice)
         deposit, created = record_provider_deposit(recipient_address=address.address, transaction_hash="a" * 64, amount=Decimal("500"), asset="USDT", network="TRC20", status=CryptoDeposit.Status.CONFIRMED)
         self.assertTrue(created)
+        self.assertEqual(deposit.status, CryptoDeposit.Status.CONFIRMED)
         self.alice.wallet.refresh_from_db()
         self.bob.wallet.refresh_from_db()
         self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
-        self.assertEqual(self.alice.wallet.locked_balance, Decimal("520.00"))
-        self.assertTrue(self.alice.investments.filter(deposit=deposit, principal=Decimal("520.00"), status="ACTIVE").exists())
+        self.assertEqual(self.alice.wallet.locked_balance, Decimal("0.00"))
+        self.assertFalse(self.alice.investments.exists())
         self.assertEqual(self.bob.wallet.available_balance, Decimal("0.00"))
         duplicate, created = record_provider_deposit(recipient_address=address.address, transaction_hash="a" * 64, amount=Decimal("500"), asset="USDT", network="TRC20", status=CryptoDeposit.Status.CONFIRMED)
         self.assertFalse(created)
         self.assertEqual(duplicate.pk, deposit.pk)
+        approve_manual_deposit(deposit_id=deposit.id, admin_user=User.objects.create_superuser(username="deposit-admin", email="deposit-admin@example.com", password="test-password"))
         self.alice.wallet.refresh_from_db()
         self.assertEqual(self.alice.wallet.available_balance, Decimal("0.00"))
         self.assertEqual(self.alice.wallet.locked_balance, Decimal("520.00"))
+        self.assertTrue(self.alice.investments.filter(deposit=deposit, principal=Decimal("520.00"), status="ACTIVE").exists())
 
     def test_referred_crypto_deposit_locks_member_bonus_and_pays_referrer_withdrawable(self):
         referrer = User.objects.create_user(username="referrer", email="referrer@example.com", password="test-password")
         create_referral(referred_user=self.alice, referral_code=referrer.referral_profile.referral_code)
         address = get_deposit_address(self.alice)
         deposit, _ = record_provider_deposit(recipient_address=address.address, transaction_hash="e" * 64, amount=Decimal("500"), asset="USDT", network="TRC20", status=CryptoDeposit.Status.CONFIRMED)
+        approve_manual_deposit(deposit_id=deposit.id, admin_user=User.objects.create_superuser(username="referral-admin", email="referral-admin@example.com", password="test-password"))
 
         self.alice.wallet.refresh_from_db()
         referrer.wallet.refresh_from_db()
@@ -279,6 +283,12 @@ class WithdrawalRequestTests(TestCase):
         self.assertEqual(request.address, "TExampleWalletAddress")
         self.assertEqual(self.user.withdrawal_network, "TRC20")
         self.assertEqual(self.user.wallet.available_balance, Decimal("30.00"))
+
+    def test_withdrawal_form_shows_mobile_money_methods_and_destination_guidance(self):
+        response = self.client.get("/wallet/withdraw/")
+        self.assertContains(response, '<option value="MPESA"')
+        self.assertContains(response, "M-Pesa phone number")
+        self.assertContains(response, "Withdrawal details")
 
     def test_mpesa_withdrawal_is_sent_for_manual_review(self):
         response = self.client.post("/wallet/withdraw/", {
