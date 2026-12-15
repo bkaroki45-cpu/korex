@@ -17,6 +17,7 @@
     <meta name="twitter:card" content="summary_large_image">
     <link rel="icon" type="image/png" href="{% static 'images/cloudd1-mark.png' %}">
     <link rel="stylesheet" href="{% static 'core/css/home.css' %}?v=20260931">
+    <link rel="stylesheet" href="{% static 'core/css/account-guide.css' %}?v=20261215">
     <link rel="stylesheet" href="{% static 'core/css/brand-logo.css' %}">
     <link rel="stylesheet" href="{% static 'core/css/home-buttons.css' %}">
     <link rel="stylesheet" href="{% static 'css/floating-dock.css' %}">
@@ -26,7 +27,7 @@
     <div class="ambient ambient-one"></div><div class="ambient ambient-two"></div>
     <nav class="home-nav">
         <a href="{% url 'home' %}" class="home-brand"><img src="{% static 'images/cloudd1-mark.png' %}" alt="CLOUDD 1 logo"> CLOUDD 1</a>
-        <div class="nav-links"><a href="#features">Copy trading</a><a href="#markets">Markets</a><a href="#how-it-works">How it works</a></div>
+        <div class="nav-links"><a href="#features">Copy trading</a><a href="#markets">Markets</a><a href="#account-guide">How it works</a></div>
         <div class="nav-actions"><a class="login-link" href="{% url 'login' %}">Log in</a><a class="button button-small" href="{% url 'signup' %}">Create account <b>→</b></a></div>
     </nav>
 
@@ -36,7 +37,7 @@
                 <div class="eyebrow"><i></i> Signal-led copy trading</div>
                 <h1>Follow smarter <em>trade signals</em><br>with more clarity.</h1>
                 <p>CLOUDD 1 is built for copy trading: receive curated crypto trade ideas, choose the signals you want to follow, and track every response in one focused workspace.</p>
-                <div class="hero-actions"><a class="button" href="{% url 'signup' %}">Start copy trading <b>→</b></a><a class="watch-link" href="#how-it-works"><span>▶</span> How signal copying works</a></div>
+                <div class="hero-actions"><a class="button" href="{% url 'signup' %}">Start copy trading <b>→</b></a><a class="watch-link" href="#account-guide"><span>▶</span> How signal copying works</a></div>
                 <div class="trust-row"><div class="avatars"><i>J</i><i>M</i><i>A</i><i>S</i></div><span>For people who want a clearer way to follow signals</span></div>
             </div>
             <div class="hero-visual" aria-label="Animated market dashboard preview">
@@ -54,6 +55,7 @@
         </section>
 
         <section class="ticker" id="markets"><div class="ticker-track"><span>₿ BTC <b>+2.84%</b></span><span>◆ ETH <b>+1.16%</b></span><span>◎ SOL <b>+3.42%</b></span><span>◈ BNB <b>+0.86%</b></span><span>✕ XRP <b>+1.92%</b></span><span>₿ BTC <b>+2.84%</b></span><span>◆ ETH <b>+1.16%</b></span><span>◎ SOL <b>+3.42%</b></span><span>◈ BNB <b>+0.86%</b></span></div></section>
+        {% include "core/includes/account-guide.html" %}
 
         <section class="features" id="features"><div class="section-heading"><span class="eyebrow">Copy signals. Keep control.</span><h2>Built around the<br>signals you follow.</h2></div><div class="feature-grid"><article><span class="feature-icon">⌁</span><h3>Curated copy signals</h3><p>See the pair, entry, take-profit target, risk level, and timing before choosing whether to follow a signal.</p><a href="{% url 'signup' %}">Explore signals <b>→</b></a></article><article class="featured"><span class="feature-icon">✦</span><h3>Your decision, every time</h3><p>CLOUDD 1 helps you follow trade ideas; you choose each signal and can track whether you took it or missed it.</p><a href="{% url 'signup' %}">How it works <b>→</b></a></article><article><span class="feature-icon">◫</span><h3>Transparent tracking</h3><p>Review your copied-signal history, outcomes, wallet activity, and referral progress from one dashboard.</p><a href="{% url 'signup' %}">Open your dashboard <b>→</b></a></article></div></section>
 

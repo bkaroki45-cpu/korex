@@ -1,0 +1,52 @@
+<section class="account-guide" id="account-guide" aria-labelledby="account-guide-title">
+  <div class="guide-orbit guide-orbit-one" aria-hidden="true"></div>
+  <div class="guide-orbit guide-orbit-two" aria-hidden="true"></div>
+  <header class="account-guide-heading">
+    <span class="account-guide-kicker"><i aria-hidden="true"></i> YOUR CLOUDD 1 QUICK GUIDE</span>
+    <h2 id="account-guide-title">Know your next step.<br><em>Follow the numbers.</em></h2>
+    <p>Start with a deposit, build your active locked trade balance, then see how many daily signals your balance can access.</p>
+  </header>
+
+  <div class="guide-motion" aria-label="Deposit. Lock. Access signals. Track your activity.">
+    <div class="guide-motion-track" aria-hidden="true">
+      <span>Deposit <b>$10 minimum</b></span><i>✦</i><span>Build to <b>$100</b></span><i>✦</i><span>Unlock signals <b>1 · 2 · 3</b></span><i>✦</i><span>Track every step</span><i>✦</i>
+      <span>Deposit <b>$10 minimum</b></span><i>✦</i><span>Build to <b>$100</b></span><i>✦</i><span>Unlock signals <b>1 · 2 · 3</b></span><i>✦</i><span>Track every step</span><i>✦</i>
+    </div>
+  </div>
+
+  <div class="guide-steps">
+    <article class="guide-step guide-step-deposit">
+      <span class="guide-step-number">01</span><span class="guide-step-icon" aria-hidden="true">↓</span>
+      <p class="guide-step-label">FUND YOUR ACCOUNT</p><h3>Deposit from $10</h3>
+      <p>Choose M-Pesa or USDT crypto. Once confirmed and any required review is complete, your deposit is added to your locked trade balance.</p>
+    </article>
+    <article class="guide-step guide-step-signals">
+      <span class="guide-step-number">02</span><span class="guide-step-icon" aria-hidden="true">↗</span>
+      <p class="guide-step-label">UNLOCK DAILY SIGNALS</p><h3>Build an active balance of $100+</h3>
+      <div class="signal-tiers" aria-label="Daily signal limits by active locked balance">
+        <div><strong>$100–$299</strong><span>1 signal daily</span></div>
+        <div><strong>$300–$499</strong><span>2 signals daily</span></div>
+        <div><strong>$500+</strong><span>2 regular · 3 Team Leader</span></div>
+      </div>
+      <p class="guide-footnote">Signal access is based on your active locked trade balance. Team Leader status requires 5 active referrals.</p>
+    </article>
+    <article class="guide-step guide-step-bonus">
+      <span class="guide-step-number">03</span><span class="guide-step-icon" aria-hidden="true">✦</span>
+      <p class="guide-step-label">UNDERSTAND DEPOSIT BONUSES</p><h3>Bonuses start at $500</h3>
+      <p>Deposits below $500 receive no deposit bonus, and do not earn a referral bonus.</p>
+      <div class="bonus-table" role="table" aria-label="Deposit bonus amounts by deposit tier">
+        <div class="bonus-row bonus-header" role="row"><span role="columnheader">Deposit</span><span role="columnheader">You</span><span role="columnheader">Referrer</span></div>
+        <div class="bonus-row" role="row"><span role="cell">$500–$999</span><strong role="cell">$20</strong><strong role="cell">$40</strong></div>
+        <div class="bonus-row" role="row"><span role="cell">$1,000–$1,999</span><strong role="cell">$50</strong><strong role="cell">$70</strong></div>
+        <div class="bonus-row" role="row"><span role="cell">$2,000–$2,999</span><strong role="cell">$100</strong><strong role="cell">$150</strong></div>
+        <div class="bonus-row" role="row"><span role="cell">$3,000–$4,999</span><strong role="cell">$180</strong><strong role="cell">$270</strong></div>
+        <div class="bonus-row" role="row"><span role="cell">$5,000–$9,999</span><strong role="cell">4%</strong><strong role="cell">8%</strong></div>
+        <div class="bonus-row" role="row"><span role="cell">$10,000+</span><strong role="cell">6%</strong><strong role="cell">12%</strong></div>
+      </div>
+      <p class="guide-footnote">Your eligible deposit bonus goes to locked balance. A qualifying referrer’s reward goes to withdrawable balance.</p>
+    </article>
+  </div>
+
+  <footer class="guide-note"><span aria-hidden="true">ⓘ</span><p>Bonuses apply to qualifying deposits of $500 or more. Fixed bonus amounts depend on the deposit tier. Signals are time-limited, participation is your choice, and outcomes are not guaranteed.</p></footer>
+  <a class="guide-cta" href="{% if request.user.is_authenticated %}#wallet{% else %}{% url 'signup' %}{% endif %}">{% if request.user.is_authenticated %}Choose a deposit method{% else %}Create your account{% endif %}<span aria-hidden="true">→</span></a>
+</section>
