@@ -23,7 +23,7 @@
     <article class="copy-signal-card">
       <div class="signal-top"><div><span class="signal-time">{{ signal.get_slot_display }}</span><h3>{{ signal.pair }}</h3></div><span class="direction {{ signal.direction|lower }}">{{ signal.direction }}</span></div>
       <div class="signal-levels"><div><span>Entry</span><strong>{{ signal.entry_price|default:"—" }}</strong></div><div><span>Target</span><strong class="take-profit">{{ signal.take_profit|default:"—" }}</strong></div><div><span>Risk</span><strong class="stop-loss">{{ signal.stop_loss|default:"—" }}</strong></div></div>
-      <div class="signal-expiry" data-signal-start-epoch-seconds="{{ signal.scheduled_at|date:'U' }}">Expires in <strong>15:00</strong></div>
+      <div class="signal-expiry" data-signal-start-epoch-seconds="{{ signal.scheduled_at|date:'U' }}">Expires in <strong>30:00</strong></div>
       {% if signal.id in missed_signal_ids %}
         <span class="signal-missed">MISSED</span>
       {% elif signal.id in active_signal_ids %}
