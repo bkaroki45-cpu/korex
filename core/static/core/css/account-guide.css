@@ -10,3 +10,4 @@
 .account-guide{background-image:url("/static/core/images/neon-crypto-trading-horizon.png");background-size:cover;background-position:center center;background-repeat:no-repeat;box-shadow:none}.account-guide .guide-orbit{display:none}
 .account-guide{background-image:linear-gradient(rgba(2,10,24,.28),rgba(2,10,24,.28)),url("/static/core/images/neon-crypto-trading-horizon.png")}
 .account-guide{background-image:linear-gradient(rgba(2,10,24,.42),rgba(2,10,24,.42)),url("/static/core/images/neon-crypto-trading-horizon.png")}
+.guide-motion{background:rgba(2,8,16,.96);border-color:rgba(116,240,196,.28)}
