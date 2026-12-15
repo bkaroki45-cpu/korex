@@ -11,7 +11,7 @@ from .models import EarningSession, Investment, Signal, SignalParticipation
 from .services import SIGNAL_WINDOW, create_scheduled_signals, eligible_signals_for_user, kenya_today, mark_missed_signals, membership_for_user, participate_in_signal, settle_due_trades
 from accounts.kyc import is_kyc_verified
 
-MINIMUM_INVESTMENT = Decimal("500.00")
+MINIMUM_INVESTMENT = Decimal("100.00")
 PLAN_DETAILS = {name: {"name": name.title(), "minimum": MINIMUM_INVESTMENT, "daily_rate": Decimal("0.0100"), "duration_days": 35}
                 for name in ("starter", "growth", "premium")}
 
@@ -62,7 +62,7 @@ def create_investment(request, plan):
             messages.error(request, "Please enter a valid investment amount.")
             return redirect("investments:create_investment", plan=plan)
         if amount < MINIMUM_INVESTMENT:
-            messages.error(request, "The minimum investment is $500.00.")
+            messages.error(request, f"The minimum trade balance is ${MINIMUM_INVESTMENT:.2f}.")
             return redirect("investments:create_investment", plan=plan)
         with transaction.atomic():
             wallet = type(wallet).objects.select_for_update().get(pk=wallet.pk)

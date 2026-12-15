@@ -155,11 +155,10 @@ def participate_in_signal(*, user, investment_id, signal_id):
         raise ValueError("Identity verification required. Complete KYC before participating in signals.")
     now = timezone.now()
     config = PlatformConfiguration.current()
-    # Active trade balances count toward the member's account balance. Using the
-    # larger value also supports legacy accounts whose locked wallet balance was
-    # not backfilled when their investment was created.
+    # Active trade balances count toward signal eligibility. Using the larger
+    # value also supports legacy accounts whose locked balance was not backfilled.
     invested_balance = Investment.objects.filter(user=user, status=Investment.Status.ACTIVE).aggregate(total=Sum("principal"))["total"] or Decimal("0.00")
-    account_balance = max(user.wallet.total_balance, invested_balance)
+    account_balance = max(user.wallet.locked_balance, invested_balance)
     if account_balance < config.signal_minimum_balance:
         raise ValueError(f"A balance of at least ${config.signal_minimum_balance:.2f} is required to receive signals.")
     investment = Investment.objects.select_for_update().get(id=investment_id, user=user)
@@ -172,6 +171,17 @@ def participate_in_signal(*, user, investment_id, signal_id):
         mark_missed_signals(now)
         raise ValueError("This signal expired after its 30-minute trade window.")
     membership = membership_for_user(user)
+    if account_balance < Decimal("300.00"):
+        daily_signal_limit = 1
+    elif account_balance < Decimal("500.00"):
+        daily_signal_limit = 2
+    else:
+        daily_signal_limit = membership.daily_sessions
+    signals_traded_today = SignalParticipation.objects.filter(
+        user=user, signal__signal_date=signal.signal_date,
+    ).count()
+    if signals_traded_today >= daily_signal_limit:
+        raise ValueError(f"Your current trade balance allows {daily_signal_limit} signal{'s' if daily_signal_limit != 1 else ''} per day.")
     if membership.membership_type == Membership.MembershipType.REGULAR and signal.slot == Signal.Slot.EVENING:
         raise ValueError("The 8:00 PM signal is available to Team Leaders only.")
     if SignalParticipation.objects.filter(user=user, investment=investment, signal=signal).exists():

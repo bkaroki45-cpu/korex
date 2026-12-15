@@ -70,7 +70,7 @@ class PlatformConfiguration(models.Model):
     signal_window_minutes = models.PositiveIntegerField(default=30)
     settlement_minutes = models.PositiveIntegerField(default=45)
     team_leader_requirement = models.PositiveIntegerField(default=5)
-    signal_minimum_balance = models.DecimalField(max_digits=20, decimal_places=2, default=Decimal("500.00"))
+    signal_minimum_balance = models.DecimalField(max_digits=20, decimal_places=2, default=Decimal("100.00"))
     withdrawal_fee_percent = models.DecimalField(max_digits=5, decimal_places=2, default=Decimal("10.00"))
 
     @classmethod
