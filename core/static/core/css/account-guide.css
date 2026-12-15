@@ -8,3 +8,4 @@
 @media(prefers-reduced-motion:reduce){.account-guide *,.account-guide *:before,.account-guide *:after{animation-duration:.01ms!important;animation-iteration-count:1!important;scroll-behavior:auto!important;transition-duration:.01ms!important}.guide-motion{overflow-x:auto}.guide-motion-track{animation:none;width:auto}.guide-motion-track span:nth-of-type(n+12),.guide-motion-track i:nth-of-type(n+12){display:none}}
 .account-guide{background:linear-gradient(120deg,rgba(5,18,26,.94),rgba(8,18,31,.82)),url("/static/dashboard/images/guide-banners/copy-signals.png") center/cover}
 .account-guide{background-image:url("/static/core/images/neon-crypto-trading-horizon.png");background-size:cover;background-position:center center;background-repeat:no-repeat;box-shadow:none}.account-guide .guide-orbit{display:none}
+.account-guide{background-image:linear-gradient(rgba(2,10,24,.28),rgba(2,10,24,.28)),url("/static/core/images/neon-crypto-trading-horizon.png")}
